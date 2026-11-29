@@ -48,13 +48,16 @@ compute available, and it is why the answers are grounded rather than invented.
 
 | Model | Params | Stage | Steps | Val loss | Tokens seen | Last run | State |
 |---|---|---|---|---|---|---|---|
-| `spore-1-12M` | 12.00M | sft | 952 | 0.7656 | 3.90M | 2.4ks | complete |
+| `spore-1-12M` | 12.00M | sft | 450 | 1.8972 | 576.0k | 397s | complete |
 
 <p align="center"><img src="model/spore/spore-1-12M/loss_curve.svg" alt="spore-1-12M training curve" width="620"></p>
 | `spore-1-36M` | 36.00M | sft | 3,706 | 1.2129 | 3.79M | 7.8ks | complete |
 
 <p align="center"><img src="model/spore/spore-1-36M/loss_curve.svg" alt="spore-1-36M training curve" width="620"></p>
 <!-- /SPORE_METRICS -->
+
+The refined 12M checkpoint matched 49 of 100 reference answers on the grounded
+chat benchmark. The original matched 0. [Evaluation and reproduction steps](docs/SPORE.md#fine-tuning-a-published-checkpoint)
 
 ---
 
@@ -363,8 +366,8 @@ format for the browser.
 
 ## Honest limitations
 
-* **It's a tiny model.** It answers questions *when retrieval hands it the right
-  passage*. It does not reason, and it will be visibly rough on anything open-ended.
+* **It's a tiny model.** A relevant passage helps, but the model can still
+  omit or invent details. Open-ended questions remain difficult.
 * **Retrieval is load-bearing.** Turn it off and the answers degrade to fluent
   nonsense — that is the honest ceiling of 12M parameters, not a bug.
 * **CPU training only.** ~1.2k tok/s at 12M is why the shipped models are small.

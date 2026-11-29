@@ -261,6 +261,20 @@ OPENBLAS_NUM_THREADS=1 python scripts/eval_chat.py runs/base-12m.json
 OPENBLAS_NUM_THREADS=1 python scripts/eval_chat.py runs/balanced-12m/weights.json
 ```
 
+The published 12M refinement uses the 450-step export. The benchmark gives each
+checkpoint the reference passage and uses greedy decoding. The split holds out
+individual question-and-answer records, so related passages can appear in
+training. The Wikipedia subset selects article lead, who, when and where
+questions with `--count 50 --kinds lead who-is when where`.
+
+| Evaluation | Metric | Original 12M | Refined 12M |
+|---|---|---:|---:|
+| Mixed, 100 questions | Exact answers | 0 | 49 |
+| Mixed, 100 questions | Word F1 | 0.356 | 0.863 |
+| Mixed, 100 questions | Emitted the end token | 0 | 99 |
+| Wikipedia, 50 questions | Exact answers | 0 | 0 |
+| Wikipedia, 50 questions | Word F1 | 0.201 | 0.400 |
+
 #### How the two stages connect
 
 The checkpoint cache key contains the stage, so `pretrain` writes
