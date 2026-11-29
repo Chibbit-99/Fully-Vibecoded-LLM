@@ -48,7 +48,7 @@ compute available, and it is why the answers are grounded rather than invented.
 
 | Model | Params | Stage | Steps | Val loss | Tokens seen | Last run | State |
 |---|---|---|---|---|---|---|---|
-| `spore-1-12M` | 12.00M | sft | 450 | 1.8972 | 576.0k | 397s | complete |
+| `spore-1-12M` | 12.00M | sft | 986 | 0.7483 | 4.04M | 3.2ks | complete |
 
 <p align="center"><img src="model/spore/spore-1-12M/loss_curve.svg" alt="spore-1-12M training curve" width="620"></p>
 | `spore-1-36M` | 36.00M | sft | 3,706 | 1.2129 | 3.79M | 7.8ks | complete |
