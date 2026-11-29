@@ -142,6 +142,8 @@ def test_only_assistant_tokens_are_supervised():
     # the supervised span is exactly the answers, not the questions or context
     assert "Water is a liquid." in text_of_supervised or "Water is a liquid" in text_of_supervised
     assert "What is water?" not in text_of_supervised
+    assert text_of_supervised.count(END) == len(records)
+    assert ASSISTANT not in text_of_supervised
     # every supervised label equals the token it sits on
     for i in supervised:
         assert int(data.labels[i]) == int(data.input_ids[i])
@@ -467,6 +469,18 @@ def test_exported_weights_load_in_the_numpy_engine(tiny_setup):
     assert model.config.vocab_size == 600
     result = model.generate("the", max_new_tokens=4, seed=1)
     assert result["tokens_generated"] > 0
+
+
+    # An effectively zero update preserves the fp16 values across import
+    # and re-export. This detects a fresh random init or a missing tensor.
+    refined = tmp / "from-export"
+    _tiny_train(refined, data, steps=1, extra=[
+        "--init-weights", str(out / "weights.json"), "--export", "--lr", "1e-30",
+    ])
+    restored = NumpyGPT.from_checkpoint(refined / "weights.json")
+    assert model.tokenizer.to_dict() == restored.tokenizer.to_dict()
+    for name, base_tensor in model.w.items():
+        assert (restored.w[name] == base_tensor).all(), name
 
 
 

@@ -222,30 +222,29 @@ _NON_LOOKUP = re.compile(
 )
 
 
-def context_for(question: str, book: Optional[Factbook], max_chars: int = 700, min_score: float = 6.0) -> str:
-    """Grounding block for a question (empty string when nothing matches).
-
-    Strategy: try an exact title match first (the model answers "What is X?"
-    perfectly when X's opening sentence is in front of it), then fall back to
-    BM25.  Returning nothing is better than returning unrelated text -- the
-    model was trained to say "I do not know that" when it has no context.
-    """
-    if book is None:
-        return ""
-    # questions about the assistant itself are answered from the ability set,
-    # never from retrieval
-    if _NON_LOOKUP.search(question):
-        return ""
+def grounding_for(question: str, book: Optional[Factbook], max_chars: int = 700,
+                  min_score: float = 6.0) -> Optional[dict]:
+    """Select one passage and retain its source for the chat transcript."""
     title = title_from_question(question)
+    if book is None or _NON_LOOKUP.search(title or question):
+        return None
+    hit = None
     if title:
         fact = builtin_fact(title)
         if fact:
-            return fact[:max_chars].strip()
-        hit = book.find(title)
-        if hit:
-            return str(hit.get("text", ""))[:max_chars].strip()
-    hits = book.search(question, k=1)
-    # a weak match is worse than none: it invites the model to invent a link
-    if not hits or float(hits[0].get("score", 0)) < min_score:
-        return ""
-    return str(hits[0].get("text", ""))[:max_chars].strip()
+            hit = {"title": "built-in fact", "text": fact}
+        else:
+            hit = book.find(title)
+    if hit is None:
+        hits = book.search(question, k=1, min_score=min_score)
+        if not hits:
+            return None
+        hit = hits[0]
+    text = str(hit.get("text", ""))[:max_chars].strip()
+    return {**hit, "text": text} if text else None
+
+
+def context_for(question: str, book: Optional[Factbook], max_chars: int = 700, min_score: float = 6.0) -> str:
+    """Grounding text for callers that only need the prompt."""
+    hit = grounding_for(question, book, max_chars, min_score)
+    return hit["text"] if hit else ""

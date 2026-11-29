@@ -154,22 +154,20 @@ export function builtinFact(title) {
   return BUILTIN_FACTS[key] || null;
 }
 
-/**
- * Grounding passage for a question, or "" when nothing matches.
- * Same policy as context_for() in Python: never ground a question about the
- * assistant, and prefer no context over a weak match.
- */
-export function contextFor(question, book, maxChars = 700, minScore = 6.0) {
-  if (!book) return "";
-  if (NON_LOOKUP.test(question)) return "";
+// Keep the displayed source and the text sent to the model together.
+export function groundingFor(question, book, maxChars = 700, minScore = 6.0) {
   const title = titleFromQuestion(question);
+  if (!book || NON_LOOKUP.test(title || question)) return null;
+  let hit = null;
   if (title) {
     const fact = builtinFact(title);
-    if (fact) return fact.slice(0, maxChars);
-    const hit = book.find(title);
-    if (hit) return String(hit.text || "").slice(0, maxChars).trim();
+    hit = fact ? { title: "built-in fact", text: fact } : book.find(title);
   }
-  const hits = book.search(question, 1);
-  if (!hits.length || (hits[0].score || 0) < minScore) return "";
-  return String(hits[0].text || "").slice(0, maxChars).trim();
+  if (!hit) [hit] = book.search(question, 1, minScore);
+  const text = hit ? String(hit.text || "").slice(0, maxChars).trim() : "";
+  return text ? { ...hit, text } : null;
+}
+
+export function contextFor(question, book, maxChars = 700, minScore = 6.0) {
+  return groundingFor(question, book, maxChars, minScore)?.text || "";
 }

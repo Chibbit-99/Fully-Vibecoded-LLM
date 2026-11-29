@@ -48,8 +48,8 @@ except ImportError:  # pragma: no cover
 
 from .config import GPTConfig
 from .numpy_engine import NumpyGPT, load_checkpoint
-from .retrieval import Factbook, context_for
-from .sft import ASSISTANT, END, render_history, render_prompt
+from .retrieval import Factbook, grounding_for
+from .sft import ASSISTANT, END, USER, render_history
 from .tokenizer import ByteBPE
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -162,19 +162,11 @@ class TinyEngine:
         """Render a chat prompt, optionally grounding it with retrieved text."""
         if not self.is_chat:
             return prompt, []
-        context = context_for(prompt, self.factbook) if grounding else ""
+        hit = grounding_for(prompt, self.factbook) if grounding else None
+        context = hit["text"] if hit else ""
         turns = [(m.get("role", "user"), m.get("content", "")) for m in (history or [])]
-        if context:
-            # the grounding block goes only with the *newest* question
-            turns.append(("user", prompt))
-            rendered = render_history(turns[:-1]) + render_prompt(prompt, context)
-        elif turns:
-            turns.append(("user", prompt))
-            rendered = render_history(turns)
-        else:
-            rendered = render_prompt(prompt)
-        hits = self.factbook.search(prompt, k=1) if (self.factbook and grounding) else []
-        return rendered, hits
+        turns.append(("user", prompt))
+        return render_history(turns, context), [hit] if hit else []
 
     # -- inference ---------------------------------------------------------
     def generate(
@@ -193,9 +185,7 @@ class TinyEngine:
         t0 = time.perf_counter()
         if self.is_chat:
             rendered, hits = self.build_prompt(prompt, history, grounding)
-            stop_tokens = {self.tokenizer.encode_special(END)}
-            # the model must never continue as the user
-            stop_tokens.add(self.tokenizer.encode_special(ASSISTANT))
+            stop_tokens = {self.tokenizer.encode_special(t) for t in (END, ASSISTANT, USER)}
             result = self.model.generate(
                 rendered,
                 max_new_tokens=max_tokens,
@@ -207,7 +197,7 @@ class TinyEngine:
                 stop_tokens=stop_tokens,
             )
             completion = _strip_turn(result["text"])
-            grounding_used = str(hits[0]["text"])[:700] if hits else ""
+            grounding_used = hits[0]["text"] if hits else ""
         else:
             if system_prompt:
                 prompt = f"{system_prompt}\n{prompt}"

@@ -8,8 +8,9 @@
  * The tokenizer and retrieval code are the same files the Python side uses, so
  * the browser produces the same ids and the same retrieval as the server.
  */
+import { USER, ASSISTANT, END, buildPrompt } from "./chat.js";
 import { ByteBPE } from "./tokenizer.js";
-import { Factbook, builtinFact, contextFor, titleFromQuestion } from "./retrieval.js";
+import { Factbook, groundingFor } from "./retrieval.js";
 
 // Deployment layouts (repo root vs GitHub Pages) — same trick as app.js.
 const MODEL_ROOT = new URL("../model/spore/", import.meta.url);
@@ -19,11 +20,6 @@ const FACTBOOK_CANDIDATES = [
   new URL("./data/spore/factbook.json", import.meta.url).href,
   new URL("./factbook.json", import.meta.url).href,
 ];
-
-const USER = "<|user|>";
-const ASSISTANT = "<|assistant|>";
-const END = "<|end|>";
-const CONTEXT = "<|context|>";
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -103,34 +99,6 @@ async function fetchFirst(urls) {
 // ---------------------------------------------------------------------------
 // prompt rendering (mirrors tinyllm/sft.py)
 // ---------------------------------------------------------------------------
-function renderTurn({ user, context }) {
-  if (context) return `${USER}${context}${CONTEXT}${user}${ASSISTANT}`;
-  return `${USER}${user}${ASSISTANT}`;
-}
-
-function renderHistory(turns, context) {
-  let out = "";
-  let first = true;
-  for (const t of turns) {
-    if (t.role === "assistant") {
-      out += `${ASSISTANT}${t.content}${END}`;
-    } else {
-      if (first && context) out += `${USER}${context}${CONTEXT}${t.content}`;
-      else out += `${USER}${t.content}`;
-      first = false;
-    }
-  }
-  return out + ASSISTANT;
-}
-
-function buildPrompt(question, context) {
-  const priorTurns = history.slice(0, -1); // the newest user turn is added by hand
-  if (!priorTurns.length) {
-    return context ? `${USER}${context}${CONTEXT}${question}${ASSISTANT}` : renderTurn({ user: question });
-  }
-  return renderHistory(priorTurns, context) + renderTurn({ user: question, context });
-}
-
 // Trim a rendered prompt from the left at a turn boundary so it fits the
 // context window without cutting a token in half mid-word.
 function fitPrompt(prompt, maxTokens) {
@@ -175,15 +143,14 @@ function addMessage(role, text) {
   return { wrap, bubble, body };
 }
 
-function addGrounding(bubble, passage, hits) {
+function addGrounding(bubble, hit) {
   const detail = document.createElement("details");
   detail.className = "grounded";
   const summary = document.createElement("summary");
-  summary.textContent = hits && hits.length
-    ? `grounded on “${hits[0].title}” (score ${hits[0].score})`
-    : "grounded on a built-in fact";
+  const score = hit.score == null ? "" : ` (score ${hit.score})`;
+  summary.textContent = `grounded on “${hit.title}”${score}`;
   const quote = document.createElement("blockquote");
-  quote.textContent = passage;
+  quote.textContent = hit.text;
   detail.append(summary, quote);
   bubble.appendChild(detail);
 }
@@ -353,20 +320,11 @@ async function send(question) {
   pending = text;
 
   // ---- retrieve --------------------------------------------------------
-  let passage = "";
-  let hits = [];
-  const useGrounding = els.grounding.checked && els.grounding.disabled === false;
-  if (useGrounding && factbook) {
-    passage = contextFor(text, factbook);
-    if (passage) {
-      const title = titleFromQuestion(text);
-      const builtin = title ? builtinFact(title) : null;
-      hits = builtin ? [{ title: "built-in fact", score: "1" }] : factbook.search(text, 1);
-    }
-  }
+  const useGrounding = els.grounding.checked && !els.grounding.disabled;
+  const hit = useGrounding ? groundingFor(text, factbook) : null;
 
   // ---- render ----------------------------------------------------------
-  const prompt = buildPrompt(text, passage);
+  const prompt = buildPrompt(history, hit?.text || "");
   const maxNew = Number(els.maxTokens.value);
   const room = blockSize - maxNew - 8;
   const { ids, truncated } = fitPrompt(prompt, Math.max(64, room));
@@ -380,7 +338,7 @@ async function send(question) {
   caret.className = "caret";
   shown.body.appendChild(caret);
   current = shown;
-  if (passage) addGrounding(shown.bubble, passage, hits);
+  if (hit) addGrounding(shown.bubble, hit);
 
   busy = true;
   els.send.disabled = true;

@@ -42,6 +42,7 @@ const modelDir = process.argv[2] ? path.resolve(process.argv[2]) : pickModel();
 const payloadPath = path.join(modelDir, "weights.json");
 console.log(`[smoke] model: ${path.relative(ROOT, payloadPath)}`);
 
+const { buildPrompt } = await import(path.join(ROOT, "web", "chat.js"));
 const { ByteBPE } = await import(path.join(ROOT, "web", "tokenizer.js"));
 const { Factbook, contextFor } = await import(path.join(ROOT, "web", "retrieval.js"));
 const { TinyGPT } = await import(path.join(ROOT, "web", "engine.js"));
@@ -67,8 +68,17 @@ console.log(`[smoke] retrieval grounded on ${ctx.length} chars`);
 
 // ---- prompt + generation -------------------------------------------------
 const question = "What is water?";
-// Control tokens are plain text markers, exactly as tinyllm/sft.py renders them.
-const prompt = `<|user|>${ctx}<|context|>${question}<|assistant|>`;
+const turn = { role: "user", content: question };
+const prompt = buildPrompt([turn], ctx);
+const previous = [{ role: "user", content: "Hi" }, { role: "assistant", content: "Hello!" }];
+if (buildPrompt([...previous, turn], ctx) !==
+    `<|user|>Hi<|assistant|>Hello!<|end|><|user|>${ctx}<|context|>${question}<|assistant|>`) {
+  fail("grounded follow-up has incorrect turn boundaries");
+}
+if (contextFor("Tell me about water.", book) !== ctx ||
+    contextFor("Tell me about yourself.", book) !== "") {
+  fail("topic lookup differs between a question and a request");
+}
 const ids = tok.encode(prompt);
 if (!ids.length) fail("tokenizer produced zero ids");
 

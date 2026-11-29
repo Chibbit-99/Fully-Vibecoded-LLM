@@ -99,6 +99,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     g.add_argument("--config", type=Path, required=True, help="configs/spore_12m.json etc.")
     g.add_argument("--out-dir", type=Path, required=True)
     g.add_argument("--data-dir", type=Path, default=DATA)
+    g.add_argument("--init-weights", type=Path, help="start from a published weights.json and its tokenizer")
     g.add_argument("--tokenizer", type=Path, default=None, help="reuse a tokenizer.json")
     g.add_argument("--data-hash", default=None,
                    help="fingerprint of the corpus this run was planned against "
@@ -504,11 +505,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     # ---- config + tokenizer ---------------------------------------------
     config = GPTConfig.load(args.config)
     tok_path = args.tokenizer or (out_dir / "tokenizer.json")
+    resume_path = args.resume or (out_dir / "last.pt")
+    initial_weights = None
+    if args.init_weights and args.reset_tokenizer:
+        raise SystemExit("--init-weights uses the tokenizer stored with the weights")
     if args.reset_tokenizer and tok_path.exists() and args.tokenizer is None:
         tok_path.unlink()
         (out_dir / "tokenizer_data_hash.txt").unlink(missing_ok=True)
         print(f"[tokenizer] --reset-tokenizer: dropped {tok_path}")
-    if tok_path.exists():
+    if args.init_weights and not resume_path.exists():
+        from tinyllm.numpy_engine import load_checkpoint
+
+        initial_weights, initial_config, tokenizer = load_checkpoint(args.init_weights)
+        if initial_config != config:
+            raise SystemExit("config does not match --init-weights")
+        if args.tokenizer and ByteBPE.load(tok_path).to_dict() != tokenizer.to_dict():
+            raise SystemExit("tokenizer does not match --init-weights")
+        tokenizer.save(out_dir / "tokenizer.json")
+        print(f"[init] using weights and tokenizer from {args.init_weights}")
+    elif tok_path.exists():
         tokenizer = ByteBPE.load(tok_path)
         print(f"[tokenizer] loaded {tok_path} (vocab={tokenizer.vocab_size})")
         _check_tokenizer_matches_corpus(tokenizer, data_dir, args, out_dir)
@@ -551,6 +566,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # ---- model -----------------------------------------------------------
     model = GPT(config)
+    if initial_weights is not None:
+        # The export uses the same names and layout as state_dict_for_export.
+        for name, tensor in model.state_dict_for_export().items():
+            values = torch.from_numpy(initial_weights[name])
+            if values.shape != tensor.shape:
+                raise ValueError(f"wrong shape for exported tensor {name}")
+            tensor.copy_(values)
+        del initial_weights
     params = model.num_parameters()
     args.batch_size = args.batch_size or auto_batch_size(params, args.block_size)
     tokens_per_step = args.batch_size * args.grad_accum * args.block_size
@@ -612,7 +635,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     # but continues from stage 1's *weights*.  Without this, SFT would resume
     # the pretraining step counter and skip its entire schedule.
     ckpt_finished = False
-    resume_path = args.resume or (out_dir / "last.pt")
     if resume_path and Path(resume_path).exists():
         ckpt = torch.load(resume_path, map_location="cpu", weights_only=False)
         model.load_state_dict(ckpt["model"])
