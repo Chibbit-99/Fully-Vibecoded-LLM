@@ -165,6 +165,8 @@ def test_spore_generate_returns_grounding_and_stops():
     history = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}]
     rendered, hits = engine.build_prompt("Tell me about water.", history)
     assert hits[0]["text"] == out["grounding"]
+    wrapped = "<|user|>Tell me about water.<|assistant|>"
+    assert engine.build_prompt(wrapped, history) == (rendered, hits)
     assert rendered == (
         "<|user|>Hi<|assistant|>Hello!<|end|><|user|>" + out["grounding"]
         + "<|context|>Tell me about water.<|assistant|>"

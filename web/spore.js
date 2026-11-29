@@ -107,7 +107,7 @@ function fitPrompt(prompt, maxTokens) {
   // drop the oldest whole turns
   const userIds = tokenizer.encode(USER);
   let start = 0;
-  while (ids.length > maxTokens && start < ids.length - 8) {
+  while (ids.length - start > maxTokens) {
     const next = ids.indexOf(userIds[0], start + 1);
     if (next < 0) break;
     start = next;
@@ -229,12 +229,13 @@ async function loadModel(name) {
   blockSize = cfg.block_size;
   badge(els.badges.model, name);
   badge(els.badges.params, `${fmt(meta?.params ?? null)} params`);
-  badge(els.badges.val, meta?.best_val_loss != null ? `val ${meta.best_val_loss}` : "untrained demo");
+  const valLoss = meta && ("exported_val_loss" in meta ? meta.exported_val_loss : meta.best_val_loss);
+  badge(els.badges.val, valLoss != null ? `val ${valLoss}` : "–");
   badge(els.badges.ctx, `ctx ${cfg.block_size}`);
   els.about.params.textContent = meta?.params ? fmt(meta.params) : "–";
   els.about.vocab.textContent = fmt(payload.config.vocab_size);
   els.about.ctx.textContent = `${cfg.block_size} tokens`;
-  els.about.val.textContent = meta?.best_val_loss != null ? meta.best_val_loss : "–";
+  els.about.val.textContent = valLoss ?? "–";
   els.about.retrieval.textContent = factbook ? `${fmt(factbook.passages.length)} passages (BM25)` : "off";
 }
 

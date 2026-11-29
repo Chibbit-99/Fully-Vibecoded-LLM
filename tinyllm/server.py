@@ -141,7 +141,7 @@ class TinyEngine:
             # Count from the weights when meta.json is absent (a chunk that
             # exported but has not been published yet has no meta.json).
             "parameters": self.meta.get("params") or _count_params(self.model),
-            "val_loss": self.meta.get("best_val_loss") or self.meta.get("val_loss"),
+            "val_loss": self.meta.get("exported_val_loss", self.meta.get("best_val_loss", self.meta.get("val_loss"))),
             "trained_steps": self.meta.get("steps"),
             "trained_tokens": self.meta.get("tokens_seen"),
             # report the corpus the checkpoint was actually trained on rather
@@ -158,10 +158,15 @@ class TinyEngine:
         }
 
     def build_prompt(self, prompt: str, history: Optional[List[Dict[str, str]]] = None,
-                     grounding: bool = True) -> tuple[str, List[Dict[str, str]]]:
+                     grounding: bool = True) -> tuple[str, List[Dict[str, Any]]]:
         """Render a chat prompt, optionally grounding it with retrieved text."""
         if not self.is_chat:
             return prompt, []
+        # Older API examples wrapped a single question in chat markers.
+        if prompt.startswith(USER):
+            question = prompt[len(USER):].removesuffix(ASSISTANT)
+            if not any(marker in question for marker in self.tokenizer.special_tokens):
+                prompt = question
         hit = grounding_for(prompt, self.factbook) if grounding else None
         context = hit["text"] if hit else ""
         turns = [(m.get("role", "user"), m.get("content", "")) for m in (history or [])]

@@ -31,6 +31,7 @@ def main():
     parser.add_argument("checkpoint", type=Path)
     parser.add_argument("--data", type=Path, default=ROOT / "data/spore/qa.jsonl")
     parser.add_argument("--count", type=int, default=100)
+    parser.add_argument("--kinds", nargs="+", help="restrict evaluation to these QA kinds")
     args = parser.parse_args()
     model = NumpyGPT.from_checkpoint(args.checkpoint)
     records = load_qa(args.data)
@@ -41,6 +42,8 @@ def main():
     # Match load_chat() and exclude repeated triples across the split.
     train = {key(rec) for i, rec in enumerate(records) if i % 10}
     held = {key(rec): rec for rec in records[::10] if key(rec) not in train}
+    if args.kinds:
+        held = {k: r for k, r in held.items() if r.get("kind") in args.kinds}
     if not 0 < args.count <= len(held):
         parser.error(f"--count must be between 1 and {len(held)}")
     sample = random.Random(42).sample(list(held.values()), args.count)
