@@ -160,7 +160,18 @@ def test_spore_generate_returns_grounding_and_stops():
     assert "<|end|>" not in out["completion"]
     assert "<|user|>" not in out["completion"]
     # a known "what is X?" question retrieves the built-in definition
-    assert "water" in out["grounding"].lower()
+    assert out["grounding"].startswith("Water is a clear liquid")
+    assert out["retrieved"] == [{"title": "built-in fact", "score": None}]
+    history = [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}]
+    rendered, hits = engine.build_prompt("Tell me about water.", history)
+    assert hits[0]["text"] == out["grounding"]
+    wrapped = "<|user|>Tell me about water.<|assistant|>"
+    assert engine.build_prompt(wrapped, history) == (rendered, hits)
+    assert rendered == (
+        "<|user|>Hi<|assistant|>Hello!<|end|><|user|>" + out["grounding"]
+        + "<|context|>Tell me about water.<|assistant|>"
+    )
+    assert engine.build_prompt("Tell me about yourself.", history)[1] == []
 
 
 @spore_only

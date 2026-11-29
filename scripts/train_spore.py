@@ -64,6 +64,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from tinyllm.config import GPTConfig  # noqa: E402
 from tinyllm.dataset import get_batch  # noqa: E402
 from tinyllm.model import GPT  # noqa: E402
+from tinyllm.retrieval import Factbook, context_for  # noqa: E402
 from tinyllm.sft import (  # noqa: E402
     ASSISTANT,
     END,
@@ -99,6 +100,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     g.add_argument("--config", type=Path, required=True, help="configs/spore_12m.json etc.")
     g.add_argument("--out-dir", type=Path, required=True)
     g.add_argument("--data-dir", type=Path, default=DATA)
+    g.add_argument("--init-weights", type=Path, help="start from a published weights.json and its tokenizer")
     g.add_argument("--tokenizer", type=Path, default=None, help="reuse a tokenizer.json")
     g.add_argument("--data-hash", default=None,
                    help="fingerprint of the corpus this run was planned against "
@@ -139,6 +141,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
                         "jobs must not be terminated by one chunk's stall")
     t.add_argument("--threads", type=int, default=2)
     t.add_argument("--seed", type=int, default=1337)
+    t.add_argument("--balanced-turns", action="store_true",
+                   help="sample complete SFT turns, with question kinds weighted by square root of count")
     t.add_argument("--sft-repeat", type=int, default=2, help="epochs over the Q&A corpus")
 
     o = p.add_argument_group("output")
@@ -165,7 +169,7 @@ def lr_at(step: int, warmup: int, total: int, base: float, floor: float) -> floa
 
 
 def save_checkpoint(path: Path, model, optimizer, config, step, best_val, history, rng,
-                    extra=None, stage: str = "pretrain", patience: int = 0) -> None:
+                    extra=None, stage: str = "pretrain", patience: int = 0, rng_py=None) -> None:
     """Atomic, fully resumable: weights, optimizer moments, RNG, step, history.
 
     `patience` must round-trip too: training runs in chunks across separate
@@ -185,6 +189,8 @@ def save_checkpoint(path: Path, model, optimizer, config, step, best_val, histor
         "rng_torch": torch.get_rng_state(),
         "stage": stage,
     }
+    if rng_py is not None:
+        payload["rng_python"] = rng_py.getstate()
     if extra:
         payload.update(extra)
     torch.save(payload, tmp)
@@ -352,7 +358,8 @@ def load_chat(data_dir: Path, tokenizer: ByteBPE, args) -> Tuple[Any, np.ndarray
     print(f"[data] sft split: {len(train_recs):,} train / {len(held):,} held-out "
           f"({100 * len(held) / max(1, len(records)):.1f}% validation, disjoint)")
     train = build_sft_data(tokenizer, train_recs, repeat=args.sft_repeat,
-                           shuffle_seed=args.seed)
+                           shuffle_seed=args.seed,
+                           turn_block_size=args.block_size if args.balanced_turns else None)
     val = build_sft_data(tokenizer, held, repeat=1, shuffle_seed=args.seed + 1)
     return train, val
 
@@ -371,6 +378,19 @@ def ensure_windows(data, block_size: int) -> None:
 
 def sft_batch(data, batch_size: int, block_size: int, rng: random.Random):
     """Return (x, y) with y already masked to the assistant's tokens."""
+    if data.turns_by_kind:
+        groups = list(data.turns_by_kind.values())
+        weights = [math.sqrt(len(group)) for group in groups]
+        selected = rng.choices(groups, weights=weights, k=batch_size)
+        x = np.zeros((batch_size, block_size), dtype=np.int64)
+        y = np.full((batch_size, block_size), IGNORE_INDEX, dtype=np.int64)
+        for row, group in enumerate(selected):
+            start, end = rng.choice(group)
+            length = end - start - 1
+            x[row, :length] = data.input_ids[start:end - 1]
+            y[row, :length] = data.labels[start + 1:end]
+        return torch.from_numpy(x), torch.from_numpy(y)
+
     starts = data.valid_windows
     ix = [starts[rng.randrange(len(starts))] for _ in range(batch_size)]
     xs = [data.window(s, block_size)[0] for s in ix]
@@ -418,8 +438,15 @@ def chat_samples(model, tokenizer: ByteBPE, args, out_path: Path) -> List[Dict[s
     stop = {tokenizer.encode_special(END), tokenizer.encode_special(ASSISTANT)}
     model.eval()
     out: List[Dict[str, str]] = []
+    factbook_path = args.data_dir / "factbook.json"
+    book = Factbook.load(factbook_path) if factbook_path.exists() else None
     for i, q in enumerate(DEFAULT_CHAT_PROMPTS):
-        ids = tokenizer.encode(render_prompt(q))
+        if q == "Summarise this story.":
+            context = ("Lena lost her red scarf on the train. A boy found it under a seat. "
+                       "At the last stop he gave the scarf back to Lena.")
+        else:
+            context = context_for(q, book)
+        ids = tokenizer.encode(render_prompt(q, context))
         prompt_ids = ids[-model.config.block_size :]
         x = torch.tensor([prompt_ids], dtype=torch.long)
         gen = model.generate(
@@ -432,10 +459,12 @@ def chat_samples(model, tokenizer: ByteBPE, args, out_path: Path) -> List[Dict[s
         for marker in (END, ASSISTANT):
             if marker in text:
                 text = text.split(marker)[0]
-        out.append({"prompt": q, "completion": text.strip()})
+        out.append({"prompt": q, "context": context, "completion": text.strip()})
     with open(out_path, "w", encoding="utf-8") as f:
         for s in out:
             f.write("=" * 70 + f"\nPROMPT: {s['prompt']!r}\n" + "-" * 70 + "\n")
+            if s["context"]:
+                f.write(f'CONTEXT: {s["context"]}\n')
             f.write(s["completion"] + "\n\n")
     model.train()
     return out
@@ -504,11 +533,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     # ---- config + tokenizer ---------------------------------------------
     config = GPTConfig.load(args.config)
     tok_path = args.tokenizer or (out_dir / "tokenizer.json")
+    resume_path = args.resume or (out_dir / "last.pt")
+    initial_weights = None
+    if args.init_weights and args.reset_tokenizer:
+        raise SystemExit("--init-weights uses the tokenizer stored with the weights")
     if args.reset_tokenizer and tok_path.exists() and args.tokenizer is None:
         tok_path.unlink()
         (out_dir / "tokenizer_data_hash.txt").unlink(missing_ok=True)
         print(f"[tokenizer] --reset-tokenizer: dropped {tok_path}")
-    if tok_path.exists():
+    if args.init_weights and not resume_path.exists():
+        from tinyllm.numpy_engine import load_checkpoint
+
+        initial_weights, initial_config, tokenizer = load_checkpoint(args.init_weights)
+        if initial_config != config:
+            raise SystemExit("config does not match --init-weights")
+        if args.tokenizer and ByteBPE.load(tok_path).to_dict() != tokenizer.to_dict():
+            raise SystemExit("tokenizer does not match --init-weights")
+        tokenizer.save(out_dir / "tokenizer.json")
+        print(f"[init] using weights and tokenizer from {args.init_weights}")
+    elif tok_path.exists():
         tokenizer = ByteBPE.load(tok_path)
         print(f"[tokenizer] loaded {tok_path} (vocab={tokenizer.vocab_size})")
         _check_tokenizer_matches_corpus(tokenizer, data_dir, args, out_dir)
@@ -541,7 +584,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         train_data = val_data = None
     else:
         train_data, val_data = load_chat(data_dir, tokenizer, args)
-        ensure_windows(train_data, args.block_size)
+        if args.balanced_turns and not train_data.turns_by_kind:
+            raise SystemExit("no complete training turns fit --block-size")
+        if not args.balanced_turns:
+            ensure_windows(train_data, args.block_size)
         ensure_windows(val_data, args.block_size)
         print(f"[data] sft {train_data.examples:,} examples "
               f"({train_data.supervised_tokens:,} supervised tokens), "
@@ -551,6 +597,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # ---- model -----------------------------------------------------------
     model = GPT(config)
+    if initial_weights is not None:
+        # The export uses the same names and layout as state_dict_for_export.
+        for name, tensor in model.state_dict_for_export().items():
+            values = torch.from_numpy(initial_weights[name])
+            if values.shape != tensor.shape:
+                raise ValueError(f"wrong shape for exported tensor {name}")
+            tensor.copy_(values)
+        del initial_weights
     params = model.num_parameters()
     args.batch_size = args.batch_size or auto_batch_size(params, args.block_size)
     tokens_per_step = args.batch_size * args.grad_accum * args.block_size
@@ -612,7 +666,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     # but continues from stage 1's *weights*.  Without this, SFT would resume
     # the pretraining step counter and skip its entire schedule.
     ckpt_finished = False
-    resume_path = args.resume or (out_dir / "last.pt")
     if resume_path and Path(resume_path).exists():
         ckpt = torch.load(resume_path, map_location="cpu", weights_only=False)
         model.load_state_dict(ckpt["model"])
@@ -638,6 +691,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         # exactly the situation it was written for.
         same_stage = ckpt_stage == args.stage
         if same_stage:
+            if "rng_python" in ckpt:
+                rng_py.setstate(ckpt["rng_python"])
             start_step = int(ckpt.get("step", 0))
             best_val = float(ckpt.get("best_val", best_val))
             # Restore the stall counter as well, otherwise every fresh job
@@ -721,7 +776,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             else:
                 patience += 1
             save_checkpoint(out_dir / "best.pt", model, optimizer, config, step, best_val, history, rng_np,
-                            extra={"best_step": step}, stage=args.stage, patience=patience)
+                            extra={"best_step": step}, stage=args.stage, patience=patience, rng_py=rng_py)
             # Early stopping is a *convergence* signal, but a chunked run stops
             # for scheduling reasons: the process dies long before the cosine
             # tail and the next job resumes at a different data position, so
@@ -740,7 +795,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         if args.save_interval and step % args.save_interval == 0:
             save_checkpoint(out_dir / "last.pt", model, optimizer, config, step, best_val,
-                            history, rng_np, stage=args.stage, patience=patience)
+                            history, rng_np, stage=args.stage, patience=patience, rng_py=rng_py)
 
         if deadline is not None and time.time() >= deadline:
             stop_reason = "chunk"
@@ -752,10 +807,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     finished = step >= args.max_steps
     save_checkpoint(out_dir / "last.pt", model, optimizer, config, step, best_val, history,
                     rng_np, extra={"finished": finished, "stop_reason": stop_reason},
-                    stage=args.stage, patience=patience)
+                    stage=args.stage, patience=patience, rng_py=rng_py)
     save_checkpoint(out_dir / "model.pt", model, optimizer, config, step, best_val, history,
                     rng_np, extra={"finished": finished, "stop_reason": stop_reason},
-                    stage=args.stage, patience=patience)
+                    stage=args.stage, patience=patience, rng_py=rng_py)
 
     # ---- report ----------------------------------------------------------
     hist = [h for h in history if "val_loss" in h]
@@ -783,6 +838,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "seed": args.seed,
         "stage1": args.stage == "pretrain",
         "sft_repeat": args.sft_repeat if args.stage == "sft" else None,
+        "balanced_turns": args.stage == "sft" and args.balanced_turns,
         "torch": torch.__version__,
     }
 
@@ -797,7 +853,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 best_step = int(best_ckpt.get("step", step))
                 use_best = True
         meta["exported"] = "best" if use_best else "last"
-        meta["exported_val_loss"] = round(best_val, 5) if best_val < float("inf") else None
+        if use_best:
+            meta["exported_val_loss"] = round(best_val, 5)
+        else:
+            meta["exported_val_loss"] = next(
+                (entry["val_loss"] for entry in reversed(hist) if entry["step"] == step), None
+            )
         samples = chat_samples(model, tokenizer, args, out_dir / "samples.txt")
         print("\n--- chat samples ---")
         for s in samples:
@@ -831,7 +892,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             src = out_dir / name
             if src.exists():
                 shutil.copy(src, dest / name)
-        (dest / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        published = {**meta, "history": history, "preview": not finished}
+        (dest / "meta.json").write_text(json.dumps(published, indent=2) + "\n", encoding="utf-8")
         print(f"[publish] {dest}")
 
     if not finished:

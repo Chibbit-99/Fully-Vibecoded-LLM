@@ -75,16 +75,14 @@ def render_history(turns: Sequence[Tuple[str, str]], context: str = "") -> str:
     ``<|assistant|>`` so the model continues the reply.
     """
     parts: List[str] = []
-    first = True
-    for role, text in turns:
+    for i, (role, text) in enumerate(turns):
         if role == "assistant":
             parts.append(f"{ASSISTANT}{text}{END}")
         else:
-            if first and context:
+            if i == len(turns) - 1 and context:
                 parts.append(f"{USER}{context}{CONTEXT}{text}")
             else:
                 parts.append(f"{USER}{text}")
-            first = False
     if turns and turns[-1][0] == "assistant":
         parts.append(USER)  # nudge it to speak again rather than stop
     return "".join(parts) + ASSISTANT
@@ -104,6 +102,9 @@ class SFTData:
     supervised_tokens: int = 0
     # window starts that contain at least one assistant token; computed once
     valid_windows: List[int] = field(default_factory=list)
+
+    # Complete record spans that fit the requested training window, by QA kind.
+    turns_by_kind: Dict[str, List[Tuple[int, int]]] = field(default_factory=dict)
 
     @property
     def length(self) -> int:
@@ -141,31 +142,6 @@ def valid_window_starts(labels: np.ndarray, block_size: int) -> List[int]:
     return starts
 
 
-def _encode_supervised(
-    tokenizer,
-    full_text: str,
-    answer_start: int,
-    answer_end: int,
-) -> Tuple[List[int], List[int]]:
-    """Tokenise one record and mask everything before the answer.
-
-    Character offsets are converted to token offsets by tokenising the prefix
-    separately.  Because the tokenizer is byte-level and deterministic, the
-    prefix encoding is always a true prefix of the full encoding -- the test
-    suite asserts this for every record in the corpus.
-    """
-    ids = tokenizer.encode(full_text)
-    prefix_ids = tokenizer.encode(full_text[:answer_start])
-    if ids[: len(prefix_ids)] != prefix_ids:  # pragma: no cover - guard
-        raise AssertionError("prefix tokenisation is not a prefix of the full text")
-    start = len(prefix_ids)
-    end = len(tokenizer.encode(full_text[:answer_end]))
-    labels = [IGNORE_INDEX] * len(ids)
-    for i in range(start, min(end, len(ids))):
-        labels[i] = ids[i]
-    return ids, labels
-
-
 def build_sft_data(
     tokenizer,
     records: Sequence[Dict[str, str]],
@@ -173,6 +149,7 @@ def build_sft_data(
     repeat: int = 1,
     context_for: Optional[Dict[str, Dict[str, str]]] = None,
     shuffle_seed: int = 0,
+    turn_block_size: Optional[int] = None,
 ) -> SFTData:
     """Turn rendered dialogue records into one long masked token stream.
 
@@ -180,6 +157,8 @@ def build_sft_data(
     ``context``).  Each is rendered with :func:`render_example`; ``repeat``
     duplicates them with fresh shuffling, which is how a small corpus is
     stretched over many epochs without presenting the same order every time.
+    With turn_block_size, index complete examples by kind and use their short
+    context when necessary. Omit records that still exceed the input window.
     """
     all_ids: List[int] = []
     all_labels: List[int] = []
@@ -187,6 +166,8 @@ def build_sft_data(
     pool = list(records) * max(1, repeat)
     rng.shuffle(pool)
     supervised = 0
+    turns_by_kind = {}
+    examples = 0
     for rec in pool:
         user_text = rec["user"]
         answer = rec["assistant"]
@@ -199,18 +180,32 @@ def build_sft_data(
             context = rec.get("context", "")
         if context_for:
             context = context_for.get(rec.get("topic", ""), {}).get("text", context)
-        full = render_example(user_text, answer, context)
-        prompt = render_prompt(user_text, context)
-        ids, labels = _encode_supervised(tokenizer, full, len(prompt), len(prompt) + len(answer))
-        all_ids.extend(ids)
-        all_labels.extend(labels)
-        supervised += sum(1 for x in labels if x != IGNORE_INDEX)
+        # The assistant marker is a BPE boundary. Predict the first answer
+        # token after it, and predict END after the final answer token.
+        prompt_ids = tokenizer.encode(render_prompt(user_text, context))
+        reply_ids = tokenizer.encode(answer + END)
+        if turn_block_size is not None:
+            size = len(prompt_ids) + len(reply_ids)
+            if size > turn_block_size + 1 and not context_for and context != rec.get("context", ""):
+                prompt_ids = tokenizer.encode(render_prompt(user_text, rec.get("context", "")))
+                size = len(prompt_ids) + len(reply_ids)
+            if size > turn_block_size + 1:
+                continue
+            start = len(all_ids)
+            turns_by_kind.setdefault(rec.get("kind", "chat"), []).append((start, start + size))
+        examples += 1
+        all_ids.extend(prompt_ids)
+        all_ids.extend(reply_ids)
+        all_labels.extend([IGNORE_INDEX] * len(prompt_ids))
+        all_labels.extend(reply_ids)
+        supervised += len(reply_ids)
     labels_arr = np.array(all_labels, dtype=np.int32)
     return SFTData(
         input_ids=np.array(all_ids, dtype=np.uint16),
         labels=labels_arr,
         tokenizer=tokenizer,
-        examples=len(pool),
+        examples=examples,
+        turns_by_kind=turns_by_kind,
         supervised_tokens=supervised,
         valid_windows=[],  # filled lazily by the trainer (needs block_size)
     )

@@ -142,9 +142,33 @@ def test_only_assistant_tokens_are_supervised():
     # the supervised span is exactly the answers, not the questions or context
     assert "Water is a liquid." in text_of_supervised or "Water is a liquid" in text_of_supervised
     assert "What is water?" not in text_of_supervised
+    assert text_of_supervised.count(END) == len(records)
+    assert ASSISTANT not in text_of_supervised
     # every supervised label equals the token it sits on
     for i in supervised:
         assert int(data.labels[i]) == int(data.input_ids[i])
+
+
+def test_balanced_batches_keep_complete_turns_and_mask_padding():
+    from scripts.train_spore import sft_batch
+
+    tok = make_tokenizer()
+    records = [
+        {"user": "Who?", "context": "A boy.", "context_long": "Long " * 300,
+         "assistant": "Sam.", "kind": "who"},
+        {"user": "Where?", "assistant": "Here.", "kind": "where"},
+        {"user": "Why?", "assistant": "Too long " * 300, "kind": "why"},
+    ]
+    data = build_sft_data(tok, records, turn_block_size=48)
+    assert set(data.turns_by_kind) == {"who", "where"}
+    x, y = sft_batch(data, 16, 48, random.Random(42))
+    for row, labels in zip(x.tolist(), y.tolist()):
+        rec = records[0] if tok.encode_special(CONTEXT) in row else records[1]
+        prompt = tok.encode(render_prompt(rec["user"], rec.get("context", "")))
+        reply = tok.encode(rec["assistant"] + END)
+        assert row[:len(prompt) + len(reply) - 1] == prompt + reply[:-1]
+        expected = [IGNORE_INDEX] * (len(prompt) - 1) + reply
+        assert labels == expected + [IGNORE_INDEX] * (48 - len(expected))
 
 
 def test_no_window_is_all_ignored():
@@ -329,7 +353,8 @@ def tiny_setup(tmp_path_factory):
     (ROOT / "configs" / "_test_tiny.json").unlink(missing_ok=True)
 
 
-def test_chunked_training_is_identical_to_one_run(tiny_setup):
+@pytest.mark.parametrize("mode", [[], ["--stage", "sft", "--balanced-turns"]], ids=["pretrain", "balanced-sft"])
+def test_chunked_training_is_identical_to_one_run(tiny_setup, mode):
     """Four resuming chunks must produce the same weights as one long run.
 
     This is the property the whole continuation mechanism rests on: if the
@@ -337,14 +362,15 @@ def test_chunked_training_is_identical_to_one_run(tiny_setup):
     jobs would not match the single-run schedule.
     """
     tmp, data = tiny_setup
-    one, many = tmp / "one", tmp / "many"
-    _tiny_train(one, data, steps=6, extra=[])
+    stage = "sft" if mode else "pretrain"
+    one, many = tmp / f"one-{stage}", tmp / f"many-{stage}"
+    _tiny_train(one, data, steps=6, extra=mode)
     # Each invocation must stop after ONE step.  A deadline of ~0 s guarantees
     # that, so the run is genuinely split into six resuming jobs; a "tiny but
     # non-zero" budget can accidentally cover the whole toy run and test
     # nothing.  The loop is generous in case a step overruns.
     for _ in range(8):
-        _tiny_train(many, data, steps=6, extra=["--chunk-minutes", "0.00001"])
+        _tiny_train(many, data, steps=6, extra=[*mode, "--chunk-minutes", "0.00001"])
         ckpt = torch.load(many / "last.pt", map_location="cpu", weights_only=False)
         if ckpt["step"] >= 6:
             break
@@ -467,6 +493,18 @@ def test_exported_weights_load_in_the_numpy_engine(tiny_setup):
     assert model.config.vocab_size == 600
     result = model.generate("the", max_new_tokens=4, seed=1)
     assert result["tokens_generated"] > 0
+
+
+    # An effectively zero update preserves the fp16 values across import
+    # and re-export. This detects a fresh random init or a missing tensor.
+    refined = tmp / "from-export"
+    _tiny_train(refined, data, steps=1, extra=[
+        "--init-weights", str(out / "weights.json"), "--export", "--lr", "1e-30",
+    ])
+    restored = NumpyGPT.from_checkpoint(refined / "weights.json")
+    assert model.tokenizer.to_dict() == restored.tokenizer.to_dict()
+    for name, base_tensor in model.w.items():
+        assert (restored.w[name] == base_tensor).all(), name
 
 
 

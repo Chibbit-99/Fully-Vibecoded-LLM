@@ -171,7 +171,9 @@ jobs:
           MAX_EPOCHS="${{ inputs.max_epochs || '4' }}"
           PREFIX="spore-ckpt-${MODEL}"
           if [ "$STAGE" = "sft" ]; then
-            KEYS="$(printf '%s-sft-%s-%s-%s-\n%s-pretrain-%s-' \
+            # The old SFT objective masked END. Its finished chunks cannot
+            # resume this objective, but its pretraining weights are compatible.
+            KEYS="$(printf '%s-sft-end-v2-%s-%s-%s-\n%s-pretrain-%s-' \
               "$PREFIX" "$DATA_HASH" "$TARGET_TOKENS" "$MAX_EPOCHS" \
               "$PREFIX" "$DATA_HASH")"
           else
@@ -212,7 +214,7 @@ jobs:
           path: |
             runs/${{ inputs.model || 'spore-1-12M' }}
             data/spore
-          key: spore-ckpt-${{ inputs.model || 'spore-1-12M' }}-${{ inputs.stage || 'pretrain' }}-${{ steps.fp.outputs.data_hash }}-${{ steps.plan.outputs.target_tokens }}-${{ inputs.max_epochs || '4' }}-${{ github.run_id }}
+          key: spore-ckpt-${{ inputs.model || 'spore-1-12M' }}-${{ inputs.stage == 'sft' && 'sft-end-v2' || 'pretrain' }}-${{ steps.fp.outputs.data_hash }}-${{ steps.plan.outputs.target_tokens }}-${{ inputs.max_epochs || '4' }}-${{ github.run_id }}
           restore-keys: ${{ steps.plan.outputs.restore_keys }}
 
       - name: Build corpus (cached between runs)
@@ -384,7 +386,7 @@ jobs:
           path: |
             runs/${{ inputs.model || 'spore-1-12M' }}
             data/spore
-          key: spore-ckpt-${{ inputs.model || 'spore-1-12M' }}-${{ inputs.stage || 'pretrain' }}-${{ steps.fp.outputs.data_hash }}-${{ steps.plan.outputs.target_tokens }}-${{ inputs.max_epochs || '4' }}-${{ github.run_id }}
+          key: spore-ckpt-${{ inputs.model || 'spore-1-12M' }}-${{ inputs.stage == 'sft' && 'sft-end-v2' || 'pretrain' }}-${{ steps.fp.outputs.data_hash }}-${{ steps.plan.outputs.target_tokens }}-${{ inputs.max_epochs || '4' }}-${{ github.run_id }}
 
       - name: Upload artefacts
         if: always()

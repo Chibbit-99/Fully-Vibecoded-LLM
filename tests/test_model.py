@@ -112,6 +112,14 @@ def test_generate_is_deterministic_with_seed(model):
     assert not torch.equal(a, c)
 
 
+def test_stop_tokens_apply_only_to_generated_tokens(model):
+    prompt = torch.tensor([[3, 7]])
+    # Include every id so the very first sampled token must stop the reply.
+    result = model.generate(prompt, max_new_tokens=4, temperature=0,
+                            stop_tokens=set(range(SMALL.vocab_size)))
+    assert torch.equal(result[:, :-1], prompt)
+
+
 def test_greedy_temperature_zero(model):
     model.eval()
     x = torch.randint(0, SMALL.vocab_size, (1, 3))

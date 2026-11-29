@@ -220,10 +220,10 @@ class GPT(nn.Module):
                 ctx = ctx[:, -self.config.block_size :]
             logits, _, past = self.forward(ctx, past_key_values=past)
             logits = logits[:, -1, :].float()
-            if stop_tokens and int(out[0, -1]) in stop_tokens:
-                break
             next_id = _sample(logits, temperature, top_k, top_p, gen)
             out = torch.cat((out, next_id), dim=1)
+            if stop_tokens and int(next_id[0, 0]) in stop_tokens:
+                break
         return out
 
 

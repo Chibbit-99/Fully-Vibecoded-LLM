@@ -1,30 +1,33 @@
 ======================================================================
 PROMPT: 'Hello!'
 ----------------------------------------------------------------------
-
+Bo! W! Water is a small animal that people keep a pet and heat.
 
 ======================================================================
 PROMPT: 'What is your name?'
 ----------------------------------------------------------------------
-
+your name is Syour name is   patterns from institrate information.
 
 ======================================================================
 PROMPT: 'What is water?'
 ----------------------------------------------------------------------
-
+CONTEXT: Water is a clear liquid made of hydrogen and oxygen. All animals and plants need water to live.
+Water is a clear liquid of ifro, ox a small liquid of ify.
 
 ======================================================================
 PROMPT: 'How do you spell cat?'
 ----------------------------------------------------------------------
-
+time is spelled: f - - - - - e - - o.
 
 ======================================================================
 PROMPT: 'What is 3 plus 4?'
 ----------------------------------------------------------------------
-
+CONTEXT: The diagram illustrates the orbits of Ceres (blue) and several planets (white and gray). The segments of orbits below the ecliptic are plotted in darker colors, and the orange plus sign is the Sun's location. The top left diagram is a polar view that shows the location of Ceres in the gap between Mars and Jupiter. The top right is a close-up demonstrating the locations of the (Q) of Ceres and Mars.
+The first made many moberes of the cap capes.
 
 ======================================================================
 PROMPT: 'Summarise this story.'
 ----------------------------------------------------------------------
-
+CONTEXT: Lena lost her red scarf on the train. A boy found it under a seat. At the last stop he gave the scarf back to Lena.
+Lena lost her red scarf on the train.
 

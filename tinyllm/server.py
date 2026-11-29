@@ -48,8 +48,8 @@ except ImportError:  # pragma: no cover
 
 from .config import GPTConfig
 from .numpy_engine import NumpyGPT, load_checkpoint
-from .retrieval import Factbook, context_for
-from .sft import ASSISTANT, END, render_history, render_prompt
+from .retrieval import Factbook, grounding_for
+from .sft import ASSISTANT, END, USER, render_history
 from .tokenizer import ByteBPE
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -141,7 +141,7 @@ class TinyEngine:
             # Count from the weights when meta.json is absent (a chunk that
             # exported but has not been published yet has no meta.json).
             "parameters": self.meta.get("params") or _count_params(self.model),
-            "val_loss": self.meta.get("best_val_loss") or self.meta.get("val_loss"),
+            "val_loss": self.meta.get("exported_val_loss", self.meta.get("best_val_loss", self.meta.get("val_loss"))),
             "trained_steps": self.meta.get("steps"),
             "trained_tokens": self.meta.get("tokens_seen"),
             # report the corpus the checkpoint was actually trained on rather
@@ -158,23 +158,20 @@ class TinyEngine:
         }
 
     def build_prompt(self, prompt: str, history: Optional[List[Dict[str, str]]] = None,
-                     grounding: bool = True) -> tuple[str, List[Dict[str, str]]]:
+                     grounding: bool = True) -> tuple[str, List[Dict[str, Any]]]:
         """Render a chat prompt, optionally grounding it with retrieved text."""
         if not self.is_chat:
             return prompt, []
-        context = context_for(prompt, self.factbook) if grounding else ""
+        # Older API examples wrapped a single question in chat markers.
+        if prompt.startswith(USER):
+            question = prompt[len(USER):].removesuffix(ASSISTANT)
+            if not any(marker in question for marker in self.tokenizer.special_tokens):
+                prompt = question
+        hit = grounding_for(prompt, self.factbook) if grounding else None
+        context = hit["text"] if hit else ""
         turns = [(m.get("role", "user"), m.get("content", "")) for m in (history or [])]
-        if context:
-            # the grounding block goes only with the *newest* question
-            turns.append(("user", prompt))
-            rendered = render_history(turns[:-1]) + render_prompt(prompt, context)
-        elif turns:
-            turns.append(("user", prompt))
-            rendered = render_history(turns)
-        else:
-            rendered = render_prompt(prompt)
-        hits = self.factbook.search(prompt, k=1) if (self.factbook and grounding) else []
-        return rendered, hits
+        turns.append(("user", prompt))
+        return render_history(turns, context), [hit] if hit else []
 
     # -- inference ---------------------------------------------------------
     def generate(
@@ -193,9 +190,7 @@ class TinyEngine:
         t0 = time.perf_counter()
         if self.is_chat:
             rendered, hits = self.build_prompt(prompt, history, grounding)
-            stop_tokens = {self.tokenizer.encode_special(END)}
-            # the model must never continue as the user
-            stop_tokens.add(self.tokenizer.encode_special(ASSISTANT))
+            stop_tokens = {self.tokenizer.encode_special(t) for t in (END, ASSISTANT, USER)}
             result = self.model.generate(
                 rendered,
                 max_new_tokens=max_tokens,
@@ -207,7 +202,7 @@ class TinyEngine:
                 stop_tokens=stop_tokens,
             )
             completion = _strip_turn(result["text"])
-            grounding_used = str(hits[0]["text"])[:700] if hits else ""
+            grounding_used = hits[0]["text"] if hits else ""
         else:
             if system_prompt:
                 prompt = f"{system_prompt}\n{prompt}"

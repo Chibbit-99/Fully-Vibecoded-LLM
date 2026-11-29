@@ -220,9 +220,9 @@ batch size chosen from the model size (8 for 12M, 2 for 36M), context 512.
 
 ### Stage 2 — chat tuning (SFT)
 
-The same model continues from its pretrained weights but with a **masked loss**:
-the label is `-100` everywhere except the assistant's reply, so the model is
-never trained to predict the question or the context. Two details matter:
+The model continues from its pretrained weights. The loss covers each answer
+and its final `<|end|>` token. The question, retrieved context and
+`<|assistant|>` prompt marker have label `-100`.
 
 * **Only windows with at least one assistant token are sampled.** With long
   contexts, two thirds of all windows contain no target at all; cross-entropy
@@ -235,11 +235,51 @@ never trained to predict the question or the context. Two details matter:
   at step 0 while keeping stage 1's weights — otherwise SFT would inherit the
   finished step count and skip its entire schedule.
 
+#### Fine-tuning a published checkpoint
+
+`--init-weights` starts a fresh optimizer from an exported model and its
+embedded tokenizer. An existing `last.pt` in the output directory resumes the
+run instead. With `--balanced-turns`, each batch row begins with a full prompt
+and ends with its answer. Padding is masked. The sampler chooses each question
+kind with probability proportional to the square root of its record count,
+then draws a record uniformly from that kind. For example, a kind with 100
+eligible records is sampled ten times as often as one with a single record.
+
+To reproduce the 12M balanced run, build the corpus and use the original
+12M export from the revision below. The 160-token training window fits 10,280
+complete turns. The model retains its 512-token inference window.
+
+```bash
+python scripts/build_spore_data.py
+mkdir -p runs
+git show cfc9b5320ed94cd589216b53d94f3caebd77e34f:model/spore/spore-1-12M/weights.json > runs/base-12m.json
+python scripts/train_spore.py --config configs/spore_12m.json \
+    --out-dir runs/balanced-12m --init-weights runs/base-12m.json --stage sft \
+    --balanced-turns --max-steps 450 --batch-size 8 --block-size 160 \
+    --threads 3 --lr 0.0003 --warmup 15 --eval-interval 150 --sft-repeat 1 --export
+OPENBLAS_NUM_THREADS=1 python scripts/eval_chat.py runs/base-12m.json
+OPENBLAS_NUM_THREADS=1 python scripts/eval_chat.py runs/balanced-12m/weights.json
+```
+
+The published 12M refinement uses the 450-step export. The benchmark gives each
+checkpoint the reference passage and uses greedy decoding. The split holds out
+individual question-and-answer records, so related passages can appear in
+training. The Wikipedia subset selects article lead, who, when and where
+questions with `--count 50 --kinds lead who-is when where`.
+
+| Evaluation | Metric | Original 12M | Refined 12M |
+|---|---|---:|---:|
+| Mixed, 100 questions | Exact answers | 0 | 49 |
+| Mixed, 100 questions | Word F1 | 0.356 | 0.863 |
+| Mixed, 100 questions | Emitted the end token | 0 | 99 |
+| Wikipedia, 50 questions | Exact answers | 0 | 0 |
+| Wikipedia, 50 questions | Word F1 | 0.201 | 0.400 |
+
 #### How the two stages connect
 
 The checkpoint cache key contains the stage, so `pretrain` writes
 `spore-ckpt-<model>-pretrain-<corpus>-…` and `sft` looks first for
-`spore-ckpt-<model>-sft-<corpus>-…`. On its own that would never match, and SFT
+`spore-ckpt-<model>-sft-end-v2-<corpus>-…`. On its own that would never match, and SFT
 would quietly start from a random initialisation — the run looks healthy (loss
 falls, job passes) while being unrelated to the pretrained model. That was a
 real bug until the restore-keys became stage-aware:
